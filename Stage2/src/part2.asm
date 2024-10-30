@@ -5,14 +5,19 @@
 high_byte: .res 1
 low_byte: .res 1
 card_counter: .res 1
-maximum_cd: .res 1
-maximum_player_cd: .res 1
+card_draw_dealer: .res 1
+card_draw_player: .res 1
+limit_card_dealer: .res 1
+limit_card_player: .res 1
 high_byte_p: .res 1
 low_byte_p: .res 1
 card_counter_p: .res 1
+card_index_dealer: .res 1
+card_index_player: .res 1
 position: .res 1
 position_p: .res 1
-pad1: .res 1
+pad1:       .res 1    ; Holds the current state of the controller buttons
+pad1_prev:  .res 1    ; Holds the previous state of the controller buttons
 bet_ammount: .res 1
 hundreds: .res 1
 deci: .res 1
@@ -20,15 +25,13 @@ units: .res 1
 cooldown_timer: .res 1
 temp : .res 1
 
-
-
-.export pad1
+.exportzp pad1
 
 .segment "CODE"
+.import read_controller1
 .proc irq_handler
   RTI
 .endproc
-
 
 .proc nmi_handler
 
@@ -40,9 +43,16 @@ temp : .res 1
   
   STA $2005
   STA $2005
+
   JSR draw_bet
-  JSR read_controller1
+
+  ; Read controller state
+  JSR read_controller1  ; Calls routine to read buttons into pad1
+
+  ; Check for button presses
+  JSR check_buttons
   JSR update_bet
+
   RTI
 
 .endproc
@@ -91,9 +101,9 @@ vblankwait2:
   LDA #$00
   STA card_counter
   LDA #$00
-  STA maximum_cd
+  STA card_draw_dealer
   LDA #$00
-  STA maximum_player_cd
+  STA card_draw_player
   LDA #$26
   STA high_byte_p
   LDA #$24
@@ -104,6 +114,18 @@ vblankwait2:
   STA position
   LDA #$24
   STA position_p
+  LDA #%00000001
+  STA pad1
+  LDA #$00
+  STA pad1_prev
+  LDA #$00
+  STA card_index_dealer
+  LDA #$00
+  STA card_index_player
+  LDA #$00
+  STA limit_card_dealer
+  LDA #$00
+  STA limit_card_player
 
   ; Draw background in name tables
   LDA #$20
@@ -115,25 +137,7 @@ vblankwait2:
   JSR draw_background3
   JSR draw_background4
 
-  ; --- Now load the card data into the second nametable ($2400) ---
-  LDA #$24             ; High byte of $2400
-  STA $2006
-  LDA #$00             ; Low byte of $2400
-  STA $2006
-
-  JSR draw_card
-  JSR draw_card_player
-
-  LDA #$00
-  STA bet_ammount
-  LDA #$50      ; Load the tile value $50
-  STA hundreds  ; Store into hundreds
-  STA deci      ; Store into deci
-  STA units     ; Store into units
-
 .endproc
-
-.import read_controller1
 
 .proc main
   ; write a palette
@@ -157,10 +161,58 @@ vblankwait:       ; wait for another vblank before continuing
   STA PPUCTRL
   LDA #%00011110  ; turn on screen
   STA PPUMASK
-  
+
 forever:
+; Check if SELECT button is pressed
+    LDA CONTROLLER1          ; Load controller input
+    AND #%00100000           ; Mask for SELECT button
+    BEQ No_Select_Press      ; Branch if SELECT is not pressed
+
+; Jump to reset_mri to handle reset actions
+    JSR reset_handler            ; Jump to subroutine that resets the screen and deletes cards
+
+No_Select_Press:
+    ; Continue with the rest of the game loop
   JMP forever
 .endproc
+
+.proc check_buttons
+    ; --- Now load the card data into the second nametable ($2400) ---
+    LDA #$24             ; High byte of $2400
+    STA $2006
+    LDA #$00             ; Low byte of $2400
+    STA $2006
+
+    ; Step 1: Load current controller state
+    LDA pad1
+
+    ; Check if "A" button was just pressed (transition from 0 to 1)
+    AND #BTN_A
+    BEQ check_b                   ; If "A" is not pressed, skip to check "B"
+    LDA pad1_prev                 ; Load previous state
+    AND #BTN_A
+    BNE check_b                   ; If "A" was already pressed in the last frame, skip
+    JSR draw_card                 ; Call draw_card routine for dealer
+
+check_b:
+    LDA pad1                      ; Reload current controller state
+
+    ; Check if "B" button was just pressed (transition from 0 to 1)
+    AND #BTN_B
+    BEQ end_buttons               ; If "B" is not pressed, skip to end
+    LDA pad1_prev                 ; Load previous state
+    AND #BTN_B
+    BNE end_buttons               ; If "B" was already pressed in the last frame, skip
+    JSR draw_card_player          ; Call draw_card_player routine for player
+
+end_buttons:
+    ; Step 2: Update pad1_prev to the current state for the next frame
+    LDA pad1
+    STA pad1_prev
+    RTS
+.endproc
+
+
 
 .proc  draw_background1
     LDX #$00                     ; X register = 0 (loop index)
@@ -232,6 +284,10 @@ EndLoop4:
 
 
 .proc draw_card
+  LDA #$0b
+  CMP limit_card_dealer
+  BEQ end_draw
+
 ; Loads starting position
   LDA high_byte
   STA PPUADDR
@@ -239,7 +295,7 @@ EndLoop4:
   STA PPUADDR         
 
 ; Set registers to zero
-  LDX #$00
+  LDX card_index_dealer
   LDY #$00
 
   draw_card_row:
@@ -269,15 +325,36 @@ EndLoop4:
 
   next_card:
     ; Increment card counter
-    INC maximum_cd
+    INC card_draw_dealer
+    INC limit_card_dealer
     INC card_counter
     LDA card_counter  ;Load card_counter to check value
     CMP #$08          ;Check if 8 cards have been drawn
     BEQ draw_next_cr
-    LDA maximum_cd
-    CMP #$0A
+    LDA card_draw_dealer
+    CMP #$01
     BEQ end_draw
 
+    draw_next_cr:
+    LDA #$00
+    STA card_counter
+    LDA #$21
+    STA high_byte
+    LDA #$24
+    STA low_byte
+    LDA #$24
+    STA position
+    LDY #$00
+    LDA high_byte
+    STA PPUADDR
+    LDA low_byte
+    STA PPUADDR
+
+    JMP end_draw
+
+  end_draw:
+    LDA #$00
+    STA card_draw_dealer
     ; Reset low_byte to original position
     LDA position
     STA low_byte
@@ -295,41 +372,23 @@ EndLoop4:
 
     ; Reset Y register for new card row positioning
     LDY #$00
-
-
-    JMP draw_card_row
-
-    draw_next_cr:
-    LDA #$00
-    STA card_counter
-    LDA #$21
-    STA high_byte
-    LDA #$24
-    STA low_byte
-    LDA #$24
-    STA position
-    LDY #$00
-    LDA high_byte
-    STA PPUADDR
-    LDA low_byte
-    STA PPUADDR
-
-    JMP draw_card_row
-
-  end_draw:
+    STX card_index_dealer
     RTS
 .endproc
 
 .proc draw_card_player
+  LDA #$0b
+  CMP limit_card_player
+  BEQ end_draw
+
 ; Loads starting position
-  
   LDA high_byte_p
   STA PPUADDR
   LDA low_byte_p
   STA PPUADDR         
 
 ; Set registers to zero
-  LDX #$00
+  LDX card_index_player
   LDY #$00
 
   draw_card_row_p:
@@ -359,15 +418,36 @@ EndLoop4:
 
   next_card_p:
     ; Increment card counter
-    INC maximum_player_cd
+    INC card_draw_player
+    INC limit_card_player
     INC card_counter_p
     LDA card_counter_p  ;Load card_counter to check value
     CMP #$08          ;Check if 8 cards have been drawn
     BEQ draw_next_cr
-    LDA maximum_player_cd
-    CMP #$0A
+    LDA card_draw_player
+    CMP #$01
     BEQ end_draw
 
+    draw_next_cr:
+    LDA #$00
+    STA card_counter_p
+    LDA #$26
+    STA high_byte_p
+    LDA #$A4
+    STA low_byte_p
+    LDA #$A4
+    STA position_p
+    LDY #$00
+    LDA high_byte_p
+    STA PPUADDR
+    LDA low_byte_p
+    STA PPUADDR
+
+    JMP end_draw
+
+  end_draw:
+    LDA #$00
+    STA card_draw_player
     ; Reset low_byte to original position
     LDA position_p
     STA low_byte_p
@@ -385,31 +465,9 @@ EndLoop4:
 
     ; Reset Y register for new card row positioning
     LDY #$00
-
-
-    JMP draw_card_row_p
-
-    draw_next_cr:
-    LDA #$00
-    STA card_counter_p
-    LDA #$26
-    STA high_byte_p
-    LDA #$A4
-    STA low_byte_p
-    LDA #$A4
-    STA position_p
-    LDY #$00
-    LDA high_byte_p
-    STA PPUADDR
-    LDA low_byte_p
-    STA PPUADDR
-
-    JMP draw_card_row_p
-
-  end_draw:
+    STX card_index_player
     RTS
 .endproc
-
 
 .proc update_bet
   PHP                   ; Save processor flags
@@ -418,25 +476,20 @@ EndLoop4:
   PHA                   ; Save X register
   TYA
   PHA                   ; Save Y register
-
   ; Constants for minimum and maximum bets
   MIN_BET = 0
   MAX_BET = 40         ; Set maximum bet to 45
-
   ; Cooldown timer
   LDX cooldown_timer
   CPX #10               ; Check if enough time has passed (10 frames)
   BNE done_checking     ; If not enough time has passed, finish
-
   ; Reset the cooldown timer
   LDX #0
   STX cooldown_timer
-
   ; Check if UP is released to increase the bet
   LDA pad1
   AND #BTN_UP
   BEQ check_down        ; If UP is not pressed (released), check DOWN
-
   ; Increment the bet amount on button release
   LDA bet_ammount
   CLC
@@ -444,16 +497,13 @@ EndLoop4:
   CMP #MAX_BET
   BCC store_increase    ; If bet is within limit, store it
   LDA #MAX_BET          ; Otherwise, set it to maximum
-
 store_increase:
   STA bet_ammount
-
 check_down:
   ; Check if DOWN is released to decrease the bet
   LDA pad1
   AND #BTN_DOWN
   BEQ done_checking     ; If DOWN is not pressed (released), finish
-
   ; Decrement the bet amount on button release
   LDA bet_ammount
   SEC
@@ -461,25 +511,20 @@ check_down:
   ; Ensure bet doesn't go below MIN_BET
   BCS store_decrease    ; If bet is within limit, store it
   LDA #MIN_BET          ; Otherwise, set it to minimum
-
 store_decrease:
   STA bet_ammount
-
 done_checking:
   ; Increment the cooldown timer
   INC cooldown_timer
-
   ; Ensure the cooldown timer doesn't exceed 10
   LDX cooldown_timer
   CPX #10
   BCC end               ; If less than 10, skip the reset
   LDX #10               ; Set it to maximum of 10
   STX cooldown_timer
-
 end:
   ; Update digit tiles based on bet amount
   LDA bet_ammount
-
   ; Check bet amount using ranges instead of exact values
   CMP #0
   BEQ display_zero
@@ -499,16 +544,13 @@ end:
   BEQ display_thirtyfive
   CMP #40
   BEQ display_forty
-
   JMP done              ; Fallback to default if no matches found
-
 display_zero:
   LDA #$50              ; Tile for '0'
   STA hundreds
   STA deci
   STA units
   JMP done
-
 display_five:
   LDA #$50              ; Tile for '0' in hundreds place
   STA hundreds
@@ -517,7 +559,6 @@ display_five:
   LDA #$55              ; Tile for '5' in units place
   STA units
   JMP done
-
 display_ten:
   LDA #$50              ; Tile for '0' in hundreds place
   STA hundreds
@@ -526,7 +567,6 @@ display_ten:
   LDA #$50              ; Tile for '0' in units place
   STA units
   JMP done
-
 display_fifteen:
   LDA #$50              ; Tile for '0' in hundreds place
   STA hundreds
@@ -535,7 +575,6 @@ display_fifteen:
   LDA #$55              ; Tile for '5' in units place
   STA units
   JMP done
-
 display_twenty:
   LDA #$50              ; Tile for '0' in hundreds place
   STA hundreds
@@ -544,7 +583,6 @@ display_twenty:
   LDA #$50              ; Tile for '0' in units place
   STA units
   JMP done
-
 display_twentyfive:
   LDA #$50              ; Tile for '0' in hundreds place
   STA hundreds
@@ -553,7 +591,6 @@ display_twentyfive:
   LDA #$55              ; Tile for '5' in units place
   STA units
   JMP done
-
 display_thirty:
   LDA #$50              ; Tile for '0' in hundreds place
   STA hundreds
@@ -562,7 +599,6 @@ display_thirty:
   LDA #$50              ; Tile for '0' in units place
   STA units
   JMP done
-
 display_thirtyfive:
   LDA #$50              ; Tile for '0' in hundreds place
   STA hundreds
@@ -571,7 +607,6 @@ display_thirtyfive:
   LDA #$55              ; Tile for '5' in units place
   STA units
   JMP done
-
 display_forty:
   LDA #$50              ; Tile for '0' in hundreds place
   STA hundreds
@@ -580,8 +615,6 @@ display_forty:
   LDA #$50              ; Tile for '0' in units place
   STA units
   JMP done
-
-
 done:
   PLA                   ; Restore Y register
   TAY
@@ -591,17 +624,13 @@ done:
   PLP                   ; Restore processor flags
   RTS                   ; Return from subroutine
 .endproc
-
-
 .proc draw_bet
     ; Define positions for each digit's sprite
     SPRITE_X_POS_1 = 215        ; X position for units
     SPRITE_X_POS_2 = 222        ; X position for tens
     SPRITE_X_POS_3 = 229        ; X position for hundreds
-    SPRITE_Y_POS   = 111        ; Y position for all sprites
-
+    SPRITE_Y_POS   = 109        ; Y position for all sprites
     ; Load sprite data into OAM
-
     ; Hundreds sprite
     LDA #SPRITE_Y_POS          ; Set Y position
     STA $0200                   ; OAM address for sprite Y position
@@ -611,7 +640,6 @@ done:
     STA $0201                   ; OAM address for tile ID
     LDA #$00                    ; Set attribute for sprite 1 (palette, flip)
     STA $0202                   ; OAM address for attributes
-
     ; Tens sprite (deci)
     LDA #SPRITE_Y_POS          ; Set Y position
     STA $0204                   ; OAM address for sprite Y position
@@ -621,7 +649,6 @@ done:
     STA $0205                   ; OAM address for tile ID
     LDA #$00                    ; Set attribute for sprite 2
     STA $0206                   ; OAM address for attributes
-
     ; Units sprite
     LDA #SPRITE_Y_POS          ; Set Y position
     STA $0208                   ; OAM address for sprite Y position
@@ -631,9 +658,9 @@ done:
     STA $0209                   ; OAM address for tile ID
     LDA #$00                    ; Set attribute for sprite 3
     STA $020A                   ; OAM address for attributes
-
     RTS                         ; Return from subroutine
 .endproc
+
 
 .segment "VECTORS"
 .addr nmi_handler, reset_handler, irq_handler
@@ -651,10 +678,10 @@ palettes:
 .byte $0f, $19, $15, $30
 
 CardTiles:
-  .byte $16, $17, $18, $19, $1A, $1B, $1C, $1D, $28, $29, $20, $21, $1C, $1D, $44, $45, $26, $27, $1C, $1D, $46, $47, $24, $25, $1C, $1D, $2E, $2F, $22, $23, $1C, $1D, $30, $31, $20, $21, $1C, $1D, $4C, $4D, $26, $27, $1C, $1D, $34, $35, $22, $23,$1C, $1D, $36, $37, $22, $23, $1C, $1D, $38, $39, $22, $23
+  .byte $16, $17, $18, $19, $1A, $1B, $1C, $1D, $28, $29, $20, $21, $1C, $1D, $44, $45, $26, $27, $1C, $1D, $46, $47, $24, $25, $1C, $1D, $2E, $2F, $22, $23, $1C, $1D, $30, $31, $20, $21, $1C, $1D, $4C, $4D, $26, $27, $1C, $1D, $34, $35, $22, $23, $1C, $1D, $36, $37, $22, $23, $1C, $1D, $38, $39, $22, $23, $1C, $1D, $2E, $2F, $22, $23
 
 CardTiles2:
-  .byte $1C, $1D, $3A, $3B, $20, $21, $1C, $1D, $28, $29, $20, $21, $1C, $1D, $44, $45, $26, $27, $1C, $1D, $46, $47, $24, $25, $1C, $1D, $2E, $2F, $22, $23, $1C, $1D, $30, $31, $20, $21, $1C, $1D, $54, $55, $26, $27, $1C, $1D, $3C, $3D, $22, $23, $1C, $1D, $58, $59, $26, $27, $1C, $1D, $40, $41, $22, $23
+  .byte $1C, $1D, $3A, $3B, $20, $21, $1C, $1D, $28, $29, $20, $21, $1C, $1D, $44, $45, $26, $27, $1C, $1D, $46, $47, $24, $25, $1C, $1D, $2E, $2F, $22, $23, $1C, $1D, $30, $31, $20, $21, $1C, $1D, $54, $55, $26, $27, $1C, $1D, $3C, $3D, $22, $23, $1C, $1D, $58, $59, $26, $27, $1C, $1D, $40, $41, $22, $23, $1C, $1D, $46, $47, $24, $25
 
 row_offset:
   .byte $00, $20, $40  ;Offset for each row in a card (0, +32, +64 for y movement) 
