@@ -28,6 +28,14 @@ DrawnCards : .res 52        ; Tracks which cards have been drawn
 RNG_SEED  :  .res 1         ; Random number generator seed
 SelectedCard :.res 1        ; Holds the selected card
 
+rng_seed: .res 1               ; RNG seed for the LFSR
+drawn_cards: .res 52           ; Array to track drawn cards (52 bytes)
+drawn_counter: .res 1          ; Counter for the number of drawn cards
+frame_counter: .res 1
+
+temp_value: .res 1    ; Temporary storage for the original value
+result: .res 1        ; Result of the multiplication
+set1: .res 1 ; Use to check what card set to use (range 0-25 or 26-51)
 
 .exportzp pad1
 
@@ -50,6 +58,7 @@ SelectedCard :.res 1        ; Holds the selected card
 
   JSR draw_bet
 
+  INC frame_counter
   ; Read controller state
   JSR read_controller1  ; Calls routine to read buttons into pad1
 
@@ -130,6 +139,8 @@ vblankwait2:
   STA limit_card_dealer
   LDA #$00
   STA limit_card_player
+  LDA #$00
+  STA set1
 
   ; Draw background in name tables
   LDA #$20
@@ -198,7 +209,20 @@ No_Select_Press:
     LDA pad1_prev                 ; Load previous state
     AND #BTN_A
     BNE check_b                   ; If "A" was already pressed in the last frame, skip
-    JSR draw_card                 ; Call draw_card routine for dealer
+    JSR NextCard                  ; Get the next card index
+    LDA card_index_dealer         ; Load the card index for the player
+    CMP #28                       ; Check if card_index_player > 27
+    BCC NoSubtract                ; If not, skip subtraction
+    SBC #28                       ; Subtract 28 from card_index_player
+    STA card_index_dealer         ; Store the updated value back
+    LDA #$01
+    STA set1
+    LDA card_index_dealer
+    STA card_index_player
+
+NoSubtract:
+    JSR MultiplyBy6               ; Multiply card_index_player by 6
+    JSR draw_card                 ; Call draw_card routine for dealer               ; Call draw_card routine for dealer
 
 check_b:
     LDA pad1                      ; Reload current controller state
@@ -209,6 +233,17 @@ check_b:
     LDA pad1_prev                 ; Load previous state
     AND #BTN_B
     BNE end_buttons               ; If "B" was already pressed in the last frame, skip
+    JSR NextCard                  ; Get the next card index
+    LDA card_index_player         ; Load the card index for the player
+    CMP #28                       ; Check if card_index_player > 27
+    BCC NoSubtract_p                ; If not, skip subtraction
+    SBC #28                       ; Subtract 28 from card_index_player
+    STA card_index_player         ; Store the updated value back
+    LDA #$01
+    STA set1
+
+NoSubtract_p:
+    JSR MultiplyBy6               ; Multiply card_index_player by 6
     JSR draw_card_player          ; Call draw_card_player routine for player
 
 end_buttons:
@@ -300,36 +335,54 @@ EndLoop4:
   LDA low_byte
   STA PPUADDR         
 
-; Set registers to zero
-  LDX card_index_dealer
-  LDY #$00
+  LDX card_index_dealer ;Loads card index into x
+  LDY #$00 ; sets y register to zero
 
   draw_card_row:
-  ; Prints first two tiles
+    ; Check if set1 equals 1 to choose between card sets
+    LDA set1            ; Load the value of set1
+    CMP #$01            ; Compare set1 with 1
+    BNE first_set       ; If set1 is not 1, branch to use CardTiles
+
+    ; Use CardTiles2
+    LDA CardTiles2, X
+    STA PPUDATA
+    INX
+
+    LDA CardTiles2, X
+    STA PPUDATA
+    INX
+    JMP continue_row
+
+first_set:
+    ; Use CardTiles
     LDA CardTiles, X
     STA PPUDATA
     INX
 
-    LDA CardTiles, X 
+    LDA CardTiles, X
     STA PPUDATA
-    INX 
+    INX
 
+continue_row:
     INY               
     CPY #$03
-    BEQ next_card  ; After printing last row, ends 
+    BEQ next_card       ; After printing last row, ends 
 
-;   Sets PPUADDR to next row
+    ; Sets PPUADDR to next row
     LDA high_byte
     STA PPUADDR
     LDA low_byte
     CLC
-    ADC row_offset, Y    ; Adds the row offset to move down a row
+    ADC row_offset, Y   ; Adds the row offset to move down a row
     STA PPUADDR
 
-    JMP draw_card_row    ; Repeats process
+    JMP draw_card_row   ; Repeats process
   
 
   next_card:
+    LDA #$00
+    STA set1
     ; Increment card counter
     INC card_draw_dealer
     INC limit_card_dealer
@@ -399,31 +452,50 @@ EndLoop4:
   LDY #$00
 
   draw_card_row_p:
-  ; Prints first two tiles
+    ; Check if set1 equals 1 to choose between card sets
+    LDA set1            ; Load the value of set1
+    CMP #$01            ; Compare set1 with 1
+    BNE first_set_p       ; If set1 is not 1, branch to use CardTiles
+
+    ; Use CardTiles2
     LDA CardTiles2, X
     STA PPUDATA
     INX
 
-    LDA CardTiles2, X 
+    LDA CardTiles2, X
     STA PPUDATA
-    INX 
+    INX
+    JMP continue_row_p
 
+first_set_p:
+    ; Use CardTiles
+    LDA CardTiles, X
+    STA PPUDATA
+    INX
+
+    LDA CardTiles, X
+    STA PPUDATA
+    INX
+
+continue_row_p:
     INY               
     CPY #$03
-    BEQ next_card_p  ; After printing last row, ends 
+    BEQ next_card_p       ; After printing last row, ends 
 
-;   Sets PPUADDR to next row
+    ; Sets PPUADDR to next row
     LDA high_byte_p
     STA PPUADDR
     LDA low_byte_p
     CLC
-    ADC row_offset, Y    ; Adds the row offset to move down a row
+    ADC row_offset, Y   ; Adds the row offset to move down a row
     STA PPUADDR
 
-    JMP draw_card_row_p    ; Repeats process
+    JMP draw_card_row_p   ; Repeats process
   
 
   next_card_p:
+    LDA #$00
+    STA set1
     ; Increment card counter
     INC card_draw_player
     INC limit_card_player
@@ -669,66 +741,103 @@ done:
 .endproc
 
 .proc ResetCards
-    LDX #$00               ; Start at index 0
-  ResetLoop:
-    LDA #$00               ; Load 0 (mark card as unused)
-    STA DrawnCards, X      ; Store at DrawnCards + X
-    INX                    ; Increment X
-    CPX #52                ; Check if all 52 cards are reset
-    BNE ResetLoop          ; Loop until X = 52
+    LDX #$00
+ResetLoop:
+    LDA #$00
+    STA drawn_cards, X
+    INX
+    CPX #52
+    BNE ResetLoop
 
-    ; Initialize RNG_SEED if needed
-    LDA #$01
-    STA RNG_SEED
+    ; Combine frame counter and player input for seed
+    LDA #$01                 ; Load fixed value
+    EOR frame_counter        ; XOR with frame counter
+    EOR CONTROLLER1                ; XOR with controller input (adds randomness)
+    STA rng_seed             ; Set as RNG seed
 
-    RTS                    ; Return from subroutine
-.endproc
-
-.proc NextCard
-    ; Generate random number for card selection
-    JSR GenerateRNG        ; Get a random number
-    JSR RandomCard         ; Use RNG to select a card
-
-    ; Check if the card has already been drawn
-    LDA SelectedCard       ; Load the selected card number
-    TAX                    ; Transfer it to X (used for indexing)
-    LDA DrawnCards, X      ; Check if the card is marked as drawn
-    BEQ DrawCard           ; If not drawn, proceed to draw
-
-    ; If card is already drawn, go back and try again
-    JMP NextCard           ; Retry with a new card
-
-DrawCard:
-    ; Mark the card as drawn
-    LDA #$01               ; Load marker for "drawn"
-    STA DrawnCards, X      ; Mark the card as drawn
-    RTS                    ; Return from subroutine
+    ; Reset the drawn counter
+    LDA #$00
+    STA drawn_counter
+    RTS
 .endproc
 
 
 .proc GenerateRNG
-    ; Example RNG implementation
-    LDA RNG_SEED
-    EOR #$1D               ; Simple XOR operation for randomness
-    STA RNG_SEED
+    LDA rng_seed
+    ROR                     ; Rotate right to mix bits
+    EOR frame_counter        ; XOR with frame counter for more variability
+    ADC #$07                ; Add a small increment for randomness
+    STA rng_seed
     RTS
 .endproc
 
 .proc RandomCard
-    ; Convert RNG_SEED to a card index (0-51)
-    LDA RNG_SEED
-    AND #$3F               ; Mask to ensure within range (0-51)
-    STA SelectedCard
-    RTS
+RandomCardLoop:
+    JSR GenerateRNG            ; Generate a new RNG value
+    LDA rng_seed
+    AND #$3F                   ; Limit value to 0–63 (6-bit mask for wider range)
+    CMP #52                   ; Check if value is within 0–52
+    BCC ValidCard              ; If valid (0–52), continue
+    JMP RandomCardLoop         ; Otherwise, generate again
+
+ValidCard:
+    STA SelectedCard           ; Store the valid card index
+    RTS                        ; Return
 .endproc
 
-.proc MarkCardAsDrawn
-    ; Mark the selected card in the DrawnCards array
-    LDA #$01
-    LDX SelectedCard
-    STA DrawnCards, X
-    RTS
+
+.proc NextCard
+    LDA drawn_counter          ; Check if all 52 cards are drawn
+    CMP #52
+    BEQ AllCardsDrawn          ; If all cards are drawn, handle appropriately
+
+NextCardLoop:
+    JSR RandomCard             ; Generate a random card index
+    LDA SelectedCard           ; Load the selected card index
+    TAX                        ; Transfer to X for indexing
+    LDA drawn_cards, X         ; Check if the card is marked as drawn
+    BEQ MarkCard               ; If not drawn, proceed to mark it
+
+    JMP NextCardLoop           ; Otherwise, try again
+
+MarkCard:
+    LDA #$01                   ; Mark card as drawn
+    STA drawn_cards, X         ; Store in drawn_cards array
+    INC drawn_counter          ; Increment the drawn counter
+    LDA SelectedCard
+    STA card_index_player       ; Store the result for player
+    STA card_index_dealer
+    RTS                        ; Return
+
+AllCardsDrawn:
+    ; Handle the case where all cards are drawn (e.g., shuffle/reset)
+    RTS                        ; For now, just return
 .endproc
+
+.proc MultiplyBy6
+    LDA card_index_player    ; Load the random number
+    STA temp_value           ; Store it temporarily
+
+    ; Multiply by 4 (left shift by 2)
+    ASL                      ; Shift left once (x2)
+    ASL                      ; Shift left again (x4)
+    STA result               ; Store the result (Value * 4)
+
+    ; Multiply by 2 (left shift by 1)
+    LDA temp_value           ; Reload the original value
+    ASL                      ; Shift left once (x2)
+
+    ; Add (Value * 4) + (Value * 2)
+    CLC                      ; Clear carry before addition
+    ADC result               ; Add (Value * 4) to (Value * 2)
+    STA result               ; Store the final result
+    LDA result
+    STA card_index_player
+    STA card_index_dealer
+
+    RTS                      ; Return with result in "result"
+.endproc
+
 
 .segment "VECTORS"
 .addr nmi_handler, reset_handler, irq_handler
@@ -746,10 +855,12 @@ palettes:
 .byte $0f, $19, $15, $30
 
 CardTiles:
-  .byte $16, $17, $18, $19, $1A, $1B, $1C, $1D, $28, $29, $20, $21, $1C, $1D, $44, $45, $26, $27, $1C, $1D, $46, $47, $24, $25, $1C, $1D, $2E, $2F, $22, $23, $1C, $1D, $30, $31, $20, $21, $1C, $1D, $4C, $4D, $26, $27, $1C, $1D, $34, $35, $22, $23, $1C, $1D, $36, $37, $22, $23, $1C, $1D, $38, $39, $22, $23, $1C, $1D, $2E, $2F, $22, $23
+  .byte $16, $17, $18, $19, $1A, $1B, $1C, $1D, $42, $43, $26, $27, $1C, $1D, $44, $45, $26, $27, $1C, $1D, $46, $47, $26, $27, $1C, $1D, $48, $49, $26, $27, $1C, $1D, $4A, $4B, $26, $27, $1C, $1D, $4C, $4D, $26, $27, $1C, $1D, $4E, $4F, $26, $27, $1C, $1D, $50, $51, $26, $27, $1C, $1D, $52, $53, $26, $27, $1C, $1D, $54, $55, $26, $27, $1C, $1D, $56, $57, $26, $27, $1C, $1D, $58, $59, $26, $27, $1C, $1D, $5A, $5B, $26, $27
+  .byte $1C, $1D, $42, $43, $24, $25, $1C, $1D, $44, $45, $24, $25, $1C, $1D, $46, $47, $24, $25, $1C, $1D, $48, $49, $24, $25, $1C, $1D, $4A, $4B, $24, $25, $1C, $1D, $4C, $4D, $24, $25, $1C, $1D, $4E, $4F, $24, $25, $1C, $1D, $50, $51, $24, $25, $1C, $1D, $52, $53, $24, $25, $1C, $1D, $54, $55, $24, $25, $1C, $1D, $56, $57, $24, $25, $1C, $1D, $58, $59, $24, $25, $1C, $1D, $5A, $5B, $24, $25
 
 CardTiles2:
-  .byte $1C, $1D, $3A, $3B, $20, $21, $1C, $1D, $28, $29, $20, $21, $1C, $1D, $44, $45, $26, $27, $1C, $1D, $46, $47, $24, $25, $1C, $1D, $2E, $2F, $22, $23, $1C, $1D, $30, $31, $20, $21, $1C, $1D, $54, $55, $26, $27, $1C, $1D, $3C, $3D, $22, $23, $1C, $1D, $58, $59, $26, $27, $1C, $1D, $40, $41, $22, $23, $1C, $1D, $46, $47, $24, $25
+  .byte $1C, $1D, $28, $29, $22, $23, $1C, $1D, $2A, $2B, $22, $23, $1C, $1D, $2C, $2D, $22, $23, $1C, $1D, $2E, $2F, $22, $23, $1C, $1D, $30, $31, $22, $23, $1C, $1D, $32, $33, $22, $23, $1C, $1D, $34, $35, $22, $23, $1C, $1D, $36, $37, $22, $23, $1C, $1D, $38, $39, $22, $23, $1C, $1D, $3A, $3B, $22, $23, $1C, $1D, $3C, $3D, $22, $23, $1C, $1D, $3E, $3F, $22, $23, $1C, $1D, $40, $41, $22, $23
+  .byte $1C, $1D, $28, $29, $20, $21, $1C, $1D, $2A, $2B, $20, $21, $1C, $1D, $2C, $2D, $20, $21, $1C, $1D, $2E, $2F, $20, $21, $1C, $1D, $30, $31, $20, $21, $1C, $1D, $32, $33, $20, $21, $1C, $1D, $34, $35, $20, $21, $1C, $1D, $36, $37, $20, $21, $1C, $1D, $38, $39, $20, $21, $1C, $1D, $3A, $3B, $20, $21, $1C, $1D, $3C, $3D, $20, $21, $1C, $1D, $3E, $3F, $20, $21, $1C, $1D, $40, $41, $20, $21
 
 row_offset:
   .byte $00, $20, $40  ;Offset for each row in a card (0, +32, +64 for y movement) 
