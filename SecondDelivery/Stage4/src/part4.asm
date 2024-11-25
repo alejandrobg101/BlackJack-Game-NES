@@ -226,9 +226,9 @@ No_Select_Press:
     BNE check_b                   ; If "A" was already pressed in the last frame, skip
     JSR NextCardDealer                  ; Get the next card index
     LDA card_index_dealer         ; Load the card index for the player
-    CMP #28                       ; Check if card_index_player > 27
+    CMP #27                       ; Check if card_index_player > 27
     BCC NoSubtract                ; If not, skip subtraction
-    SBC #28                       ; Subtract 28 from card_index_player
+    SBC #27                       ; Subtract 27 from card_index_player
     STA card_index_dealer         ; Store the updated value back
     LDA #$01
     STA set1
@@ -250,9 +250,9 @@ check_b:
     BNE end_buttons               ; If "B" was already pressed in the last frame, skip
     JSR NextCard                  ; Get the next card index
     LDA card_index_player         ; Load the card index for the player
-    CMP #28                       ; Check if card_index_player > 27
+    CMP #27                       ; Check if card_index_player > 27
     BCC NoSubtract_p                ; If not, skip subtraction
-    SBC #28                       ; Subtract 28 from card_index_player
+    SBC #27                       ; Subtract 27 from card_index_player
     STA card_index_player         ; Store the updated value back
     LDA #$01
     STA set1
